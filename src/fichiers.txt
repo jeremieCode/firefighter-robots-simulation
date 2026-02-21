@@ -1,0 +1,2840 @@
+===== ./donnees/robots/RobotARoues.java =====
+package donnees.robots;
+
+import donnees.carte.*;
+
+public class RobotARoues extends Robot {
+
+    // Constantes (!= attributs: car partagé par toutes les instances de la classe:
+    // cad ne prend pas de place en mémoire à chaque instantiation de classe !)
+    private static final int CAPACITE_RESERVOIR = 5000;
+    private static final int TEMPS_REMPLISSAGE = 600;  // 10 minutes en secondes
+    private static final int TEMPS_VERSEMENT = 5;
+    private static final int QUANTITE_VERSEMENT = 100;
+    private static final double VITESSE_DEFAUT = 80.0;
+
+
+    public RobotARoues(Case position, Carte carte, double vitesse) {
+        super(position, carte, CAPACITE_RESERVOIR, Math.max(0, vitesse), 
+              TEMPS_REMPLISSAGE,TEMPS_VERSEMENT, QUANTITE_VERSEMENT);
+    }
+
+    public RobotARoues(Case position, Carte carte) {
+        this(position, carte, VITESSE_DEFAUT);
+    }
+
+    @Override
+    public double getVitesse(NatureTerrain terrain) {
+        return peutSeDeplacer(terrain) ? super.getVitesse() : 0;
+    }
+
+    @Override
+    public String getImagePath() {
+        return "robot_a_roue.png";
+    }
+
+    @Override
+    public boolean peutSeDeplacer(NatureTerrain terrain) {
+        return terrain == NatureTerrain.TERRAIN_LIBRE || 
+               terrain == NatureTerrain.HABITAT;
+    }
+
+    @Override
+    public boolean peutRemplir(Case position) {
+        Carte carte = getCarte();
+        for(Direction dir : Direction.values()) {
+            if (carte.voisinExiste(position, dir)) {
+                Case voisin = carte.getVoisin(position, dir);
+                if (voisin.getNature() == NatureTerrain.EAU) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public String toString() {
+        return "Robot à roues [position=" + super.getPosition()
+             + ", capaciteReservoir=" + super.getCapaciteReservoir() + ", quantiteEau=" + super.getQuantiteEau()
+             + ", vitesse=" + super.getVitesse() + ", tempsRemplissage=" + super.getTempsRemplissage() 
+             + ", tempsVersment=" + super.getQuantiteVersment() + ", quantiteVersment=" + super.getQuantiteVersment() + "]";
+    }
+}
+===== ./donnees/robots/ChefPompier.java =====
+package donnees.robots;
+
+import donnees.incendie.*;
+import simulation.DonneesSimulation;
+import simulation.Simulateur;
+import donnees.carte.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.LinkedList;
+
+public class ChefPompier {
+    List<Robot> robots = new LinkedList<Robot>();
+    List<Incendie> incendies = new LinkedList<Incendie>();
+    Carte carte;
+
+    public ChefPompier(DonneesSimulation donnees) {
+        this.robots = donnees.getRobots();
+        this.incendies = donnees.getIncendies();
+        this.carte = donnees.getCarte();
+    }
+
+    private void traiterRobotsPourEau(Simulateur simulateur) {
+        for (Robot robot : robots) {
+            if (robot.getQuantiteEau() == 0 && !robot.estActif()) {
+                Case caseEau = trouverCaseEauLaPlusProche(robot);
+                if (caseEau != null) {
+                    robot.setEstActif(true);
+                    try {
+                        robot.parcourirPourEau(simulateur, caseEau);
+                        robot.remplir(simulateur);
+                        robot.seRendreInactif(simulateur);
+                    } catch (RuntimeException e) {
+                        System.err.println("Impossible de trouver un chemin vers l'eau pour : " + robot);
+                        robot.setEstActif(false);
+                    }
+                }
+            }
+        }
+    }
+
+    public void strategie(Simulateur simulateur) {
+        traiterRobotsPourEau(simulateur);
+        traiterIncendies(simulateur);
+    }
+
+    private Case trouverCaseEauLaPlusProche(Robot robot) {
+        Case posRobot = robot.getPosition();
+        Case caseEauLaPlusProche = null;
+        int distanceMin = Integer.MAX_VALUE;
+
+        for (int i = 0; i < carte.getNbLignes(); i++) {
+            for (int j = 0; j < carte.getNbColonnes(); j++) {
+                Case c = carte.getCase(i, j);
+                if (c.getNature() == NatureTerrain.EAU) {
+                    int distance = Math.abs(c.getLigne() - posRobot.getLigne())
+                            + Math.abs(c.getColonne() - posRobot.getColonne());
+                    if (distance < distanceMin) {
+                        distanceMin = distance;
+                        caseEauLaPlusProche = c;
+                    }
+                }
+            }
+        }
+        return caseEauLaPlusProche;
+    }
+
+    private void traiterIncendies(Simulateur simulateur) {
+        List<Incendie> incendiesEteints = new ArrayList<>();
+
+        for (Incendie incendie : incendies) {
+            if (incendie.getEauNecessaire() == 0) {
+                incendiesEteints.add(incendie);
+            } else {
+                for (Robot robot : robots) {
+                    if (!robot.estActif() && robot.peutAller(incendie.getPosition()) && robot.getQuantiteEau() != 0) {
+                        robot.setEstActif(true);
+                        try {
+                            robot.parcourir(simulateur, incendie.getPosition());
+                            robot.verser(incendie, simulateur);
+                            robot.seRendreInactif(simulateur);
+                        } catch (RuntimeException e) {
+                            System.err.println("Impossible de trouver un chemin vers l'incendie pour : " + robot);
+                            robot.setEstActif(false);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        incendies.removeAll(incendiesEteints);
+    }
+
+    @Override
+    public String toString() {
+        return "ChefPompier[" +
+                "robots=" + robots +
+                ", incendies=" + incendies +
+                ", carte=" + carte +
+                ']';
+    }
+}
+===== ./donnees/robots/Drone.java =====
+package donnees.robots;
+
+import donnees.carte.*;
+
+public class Drone extends Robot {
+
+    // Constantes (!= attributs: car partagé par toutes les instances de la classe:
+    // cad ne prend pas de place en mémoire à chaque instantiation de classe !)
+    private static final int CAPACITE_RESERVOIR = 10000;
+    private static final int TEMPS_REMPLISSAGE = 1800;  // 30 minutes en secondes
+    private static final int TEMPS_VERSEMENT = 30;
+    private static final int QUANTITE_VERSEMENT = 10000;
+    private static final double VITESSE_DEFAUT = 100.0;
+    private static final double VITESSE_MAX = 150.0;
+
+
+    // Constructeurs
+    public Drone(Case position, Carte carte, double vitesse) {
+        super(position, carte, CAPACITE_RESERVOIR, Math.min(vitesse, VITESSE_MAX),
+            TEMPS_REMPLISSAGE, TEMPS_VERSEMENT, QUANTITE_VERSEMENT);
+    }
+
+    public Drone(Case position, Carte carte) {
+        this(position, carte, VITESSE_DEFAUT);
+    }
+
+    @Override
+    public double getVitesse(NatureTerrain terrain) {
+        return super.getVitesse(); // ne dépend pas du terrain 
+    }
+
+    @Override
+    public String getImagePath() {
+        return "drone.png";
+    }
+
+    @Override
+    public boolean peutSeDeplacer(NatureTerrain terrain) {
+        return true; // peut aller n'importe ou
+    }
+
+    @Override
+    public boolean peutRemplir(Case position) {
+        return position.getNature() == NatureTerrain.EAU;
+    }
+
+    @Override
+    public String toString() {
+        return "Drone [position=" + super.getPosition() 
+             + ", capaciteReservoir=" + super.getCapaciteReservoir() + ", quantiteEau=" + super.getQuantiteEau()
+             + ", vitesse=" + super.getVitesse() + ", tempsRemplissage=" + super.getTempsRemplissage() 
+             + ", tempsVersment=" + super.getQuantiteVersment() + ", quantiteVersment=" + super.getQuantiteVersment() + "]";
+    }
+}
+===== ./donnees/robots/Robot.java =====
+package donnees.robots;
+
+import donnees.carte.*;
+import donnees.incendie.Incendie;
+import evenements.*;
+import simulation.*;
+import parcours.*;
+
+public abstract class Robot {
+
+    private Case position;
+    private final Carte carte;
+    private final int capaciteReservoir;
+    private int quantiteEau;
+    private double vitesse;
+    private final int tempsRemplissage; // temps de remplissage en secondes
+    private final int tempsVersment; // temps d'extinction unitaire
+    private final int quantiteVersment; // quantité d'eau versée unitaire
+    private long derniereDate;
+    private boolean estActif;
+
+    protected Robot(Case position, Carte carte, int capaciteReservoir, double vitesse,
+            int tempsRemplissage, int tempsVersment, int quantiteVersment) {
+
+        validateConstructorParams(position, carte, capaciteReservoir, vitesse);
+
+        this.position = position;
+        this.carte = carte;
+        this.capaciteReservoir = capaciteReservoir;
+        this.quantiteEau = capaciteReservoir;
+        this.vitesse = vitesse / 3.6;
+        this.tempsRemplissage = tempsRemplissage;
+        this.tempsVersment = tempsVersment;
+        this.quantiteVersment = quantiteVersment;
+        this.derniereDate = 0;
+        this.estActif = false;
+    }
+
+    private void validateConstructorParams(Case position, Carte carte, int capaciteReservoir, double vitesse) {
+        if (position == null) {
+            throw new IllegalArgumentException("La position ne peut pas être nulle.");
+        }
+        if (carte == null) {
+            throw new IllegalArgumentException("La carte ne peut pas être nulle.");
+        }
+        if (capaciteReservoir < 0) {
+            throw new IllegalArgumentException("La capacité du réservoir doit être positive.");
+        }
+        if (vitesse < 0) {
+            throw new IllegalArgumentException("La vitesse doit être positive.");
+        }
+    }
+
+    public Case getPosition() {
+        return this.position;
+    }
+
+    public Carte getCarte() {
+        return this.carte;
+    }
+
+    public int getQuantiteEau() {
+        return this.quantiteEau;
+    }
+
+    public int getCapaciteReservoir() {
+        return this.capaciteReservoir;
+    }
+
+    public double getVitesse() {
+        return this.vitesse;
+    }
+
+    public int getTempsRemplissage() {
+        return this.tempsRemplissage;
+    }
+
+    public int getTempsVersment() {
+        return this.tempsVersment;
+    }
+
+    public int getQuantiteVersment() {
+        return this.quantiteVersment;
+    }
+
+    public long getDerniereDate() {
+        return this.derniereDate;
+    }
+
+    public boolean estActif() {
+        return this.estActif;
+    }
+
+    public void setPosition(Case destination) {
+        if (destination == null) {
+            throw new IllegalArgumentException("La destination ne peut pas être nulle.");
+        }
+        if (!peutSeDeplacer(destination.getNature())) {
+            throw new IllegalArgumentException("Le robot ne peut pas se déplacer sur ce type de terrain.");
+        }
+        this.position = destination;
+    }
+
+    public void setDerniereDate(long date) {
+        this.derniereDate = date;
+    }
+
+    public void setEstActif(boolean valeur) {
+        this.estActif = valeur;
+    }
+
+    public void seRendreInactif(simulation.Simulateur simulateur) {
+        Evenement activer = new EstNonActif(this.getDerniereDate(), this);
+        simulateur.ajouterEvenement(activer);
+    }
+
+    public void deverserEau(int volume) {
+        if (volume < 0) {
+            throw new IllegalArgumentException("Le volume d'eau déversé doit être positif");
+        }
+        if (volume > this.quantiteEau) {
+            throw new IllegalArgumentException("Le volume d'eau dans le réservoir est insufffisant");
+        }
+        this.quantiteEau -= volume;
+    }
+
+    public void remplirReservoir() {
+        if (!peutRemplir(this.position)) {
+            throw new IllegalStateException("Le robot ne peut pas se remplir à cette position");
+        }
+        this.quantiteEau = this.capaciteReservoir;
+    }
+
+    public boolean peutAller(Case destination) {
+        if (destination == null) {
+            return false;
+        }
+
+        NatureTerrain nature = destination.getNature();
+        if (!peutSeDeplacer(nature)) {
+            return false;
+        }
+
+        int ligneDestination = destination.getLigne();
+        int colonneDestination = destination.getColonne();
+        return !(ligneDestination < 0 || ligneDestination >= carte.getNbLignes() ||
+                colonneDestination < 0 || colonneDestination >= carte.getNbColonnes());
+    }
+
+    public double calculerDureeTraverserCases(Case caseSrc, Case caseDest) {
+        double vitesseSrc  = getVitesse(caseSrc.getNature());
+        double vitesseDest = getVitesse(caseDest.getNature());
+        double vitesseMoyenne = (vitesseSrc + vitesseDest) / 2.0;
+        return (double) carte.getTailleCases() / vitesseMoyenne;
+    }
+
+    public void deplacer(Direction direction, Simulateur simulateur) {
+        Case destination = carte.getVoisin(position, direction);
+        if (peutAller(destination)) {
+            long duree = (long) calculerDureeTraverserCases(position, destination);
+            long date = this.getDerniereDate() + duree;
+            Evenement deplacement = new DeplacementRobot(this, date, direction);
+            simulateur.ajouterEvenement(deplacement);
+        }
+    }
+
+    public void deplacer(Direction direction, long date, Simulateur simulateur) {
+        Case destination = carte.getVoisin(position, direction);
+        if (peutAller(destination)) {
+            Evenement deplacement = new DeplacementRobot(this, date, direction);
+            simulateur.ajouterEvenement(deplacement);
+        }
+    }
+
+    public void parcourir(Simulateur simulateur, Case destination, long date) {
+        if (destination == null) {
+            throw new IllegalArgumentException("La destination ne peut pas être nulle.");
+        }
+        if (!peutAller(destination)) {
+            throw new IllegalArgumentException("Le robot ne peut pas se déplacer sur ce type de terrain.");
+        }
+        Case depart = this.position;
+        long dateDebut = date;
+
+        Chemin chemin = PlusCourtChemin.dijkstra(this, depart, destination, dateDebut);
+
+        int index = 0;
+        for (CaseTemps caseCourante : chemin.getCheminCases()) {
+            if (index == 0) {
+                index++;
+                continue;
+            }
+            Case caseEtape = caseCourante.getCaseCourante();
+
+            Evenement deplacement = new DeplacementRobotCase(this, caseCourante.getTemps(), caseEtape);
+            simulateur.ajouterEvenement(deplacement);
+
+        }
+
+    }
+
+    public void parcourir(Simulateur simulateur, Case destination) {
+        if (destination == null) {
+            throw new IllegalArgumentException("La destination ne peut pas être nulle.");
+        }
+        if (!peutAller(destination)) {
+            throw new IllegalArgumentException("Le robot ne peut pas se déplacer sur ce type de terrain.");
+        }
+        Case depart = this.position;
+        long dateDebut = this.derniereDate;
+        Chemin chemin = PlusCourtChemin.dijkstra(this, depart, destination, dateDebut);
+        int index = 0;
+        for (CaseTemps caseCourante : chemin.getCheminCases()) {
+            if (index == 0) {
+                index++;
+                continue;
+            }
+            Case caseEtape = caseCourante.getCaseCourante();
+
+            Evenement deplacement = new DeplacementRobotCase(this, caseCourante.getTemps(), caseEtape);
+            simulateur.ajouterEvenement(deplacement);
+
+        }
+
+    }
+
+    public void parcourirPourEau(Simulateur simulateur, Case destination) {
+        if (destination == null) {
+            throw new IllegalArgumentException("La destination ne peut pas être nulle.");
+        }
+        if (destination.getNature() != NatureTerrain.EAU) {
+            throw new IllegalArgumentException("Ca doit être de l'eau");
+        }
+        Case depart = this.position;
+        long dateDebut = this.derniereDate;
+        Chemin chemin = PlusCourtChemin.dijkstraPourEau(this, depart, destination, dateDebut);
+        int index = 0;
+        for (CaseTemps caseCourante : chemin.getCheminCases()) {
+            if (index == 0) {
+                index++;
+                continue;
+            }
+            if (this.getCapaciteReservoir() != 10000 && index == chemin.getCheminCases().size() - 1) {
+                index++;
+                continue;
+            }
+            Case caseEtape = caseCourante.getCaseCourante();
+
+            Evenement deplacement = new DeplacementRobotCase(this, caseCourante.getTemps(), caseEtape);
+            simulateur.ajouterEvenement(deplacement);
+            index++;
+
+        }
+
+    }
+
+    public void verser(Incendie incendie, Simulateur simulateur) {
+        if (incendie == null) {
+            throw new IllegalArgumentException("L'incendie ne peut pas être nul.");
+        }
+        if (incendie.getEauNecessaire() == 0) {
+            return;
+        }
+        long date = (long) Math.ceil(this.getDerniereDate() + Math.min(incendie.getEauNecessaire(), this.quantiteEau)
+                * ((double) tempsVersment / quantiteVersment));
+        Evenement versment = new Extinction(date, this, incendie, simulateur.getDonnees());
+        simulateur.ajouterEvenement(versment);
+    }
+
+    public void verser(Incendie incendie, long date, Simulateur simulateur) {
+        if (incendie == null) {
+            throw new IllegalArgumentException("L'incendie ne peut pas être nul.");
+        }
+        if (incendie.getEauNecessaire() == 0) {
+            return;
+        }
+        Evenement versment = new Extinction(date, this, incendie, simulateur.getDonnees());
+        simulateur.ajouterEvenement(versment);
+    }
+
+    public void remplir(Simulateur simulateur) {
+        long dateRemplissage = this.getDerniereDate() + tempsRemplissage;
+        Evenement remplissage = new Remplissage(dateRemplissage, this);
+        simulateur.ajouterEvenement(remplissage);
+    }
+
+    public void remplir(long date, Simulateur simulateur) {
+        Evenement remplissage = new Remplissage(date, this);
+        simulateur.ajouterEvenement(remplissage);
+    }
+
+    // Méthodes abstraites à implémenter dans les sous classes
+    public abstract String getImagePath();
+
+    public abstract double getVitesse(NatureTerrain terrain);
+
+    public abstract boolean peutSeDeplacer(NatureTerrain terrain);
+
+    public abstract boolean peutRemplir(Case position);
+
+    @Override
+    public String toString() {
+        return "Robot [position=" + position
+                + ", capaciteReservoir=" + capaciteReservoir + ", quantiteEau=" + quantiteEau
+                + ", vitesse=" + vitesse + ", tempsRemplissage=" + tempsRemplissage + ", tempsVersment=" + tempsVersment
+                + ", quantiteVersment=" + quantiteVersment + "]";
+    }
+
+}
+===== ./donnees/robots/RobotAChenilles.java =====
+package donnees.robots;
+
+import donnees.carte.*;
+
+
+public class RobotAChenilles extends Robot {
+    
+    // Constantes (!= attributs: car partagé par toutes les instances de la classe:
+    // cad ne prend pas de place en mémoire à chaque instantiation de classe !)
+    private static final int CAPACITE_RESERVOIR = 2000;
+    private static final int TEMPS_REMPLISSAGE = 300;  // 5 minutes en secondes
+    private static final int TEMPS_VERSEMENT = 8;
+    private static final int QUANTITE_VERSEMENT = 100;
+    private static final double VITESSE_DEFAUT = 60.0;
+    private static final double VITESSE_MAX = 80.0;
+    private static final double COEFFICIENT_FORET = 0.5;
+    
+    public RobotAChenilles(Case position, Carte carte, double vitesse) {
+        super(position, carte, CAPACITE_RESERVOIR,Math.min(vitesse, VITESSE_MAX),
+              TEMPS_REMPLISSAGE, TEMPS_VERSEMENT, QUANTITE_VERSEMENT);
+    }
+    
+    public RobotAChenilles(Case position, Carte carte) {
+        this(position, carte, VITESSE_DEFAUT);
+    }
+
+    @Override
+    public double getVitesse(NatureTerrain terrain) {
+        if (!peutSeDeplacer(terrain)) {
+            return 0;
+        }
+        return terrain == NatureTerrain.FORET ? getVitesse() * COEFFICIENT_FORET : getVitesse();
+    }
+
+    @Override
+    public String getImagePath() {
+        return "robot_a_chenille.png";
+    }
+
+    @Override
+    public boolean peutSeDeplacer(NatureTerrain terrain) {
+        return terrain != NatureTerrain.EAU && 
+               terrain != NatureTerrain.ROCHE;
+    }
+
+    @Override
+    public boolean peutRemplir(Case position) {
+        // Comme c'est la meme logique que robot a roues on aurait
+        // put refaire une classe abstraite robot terrestre et robot aérien
+        // mais vuqu'on avait qu'un seul robot aerien on a pas voulu s'embeter...
+        Carte carte = getCarte();
+        // Vérifie si une case adjacente contient de l'eau
+        for (Direction dir : Direction.values()) {
+            if (carte.voisinExiste(position, dir)) {
+                Case voisin = carte.getVoisin(position, dir);
+                if (voisin.getNature() == NatureTerrain.EAU) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public String toString() {
+        return "Robot à Chenilles [position=" + super.getPosition()
+             + ", capaciteReservoir=" + super.getCapaciteReservoir() + ", quantiteEau=" + super.getQuantiteEau()
+             + ", vitesse=" + super.getVitesse() + ", tempsRemplissage=" + super.getTempsRemplissage() 
+             + ", tempsVersment=" + super.getQuantiteVersment() + ", quantiteVersment=" + super.getQuantiteVersment() + "]";
+    }
+
+}
+===== ./donnees/robots/RobotAPattes.java =====
+package donnees.robots;
+
+import donnees.carte.*;
+
+public class RobotAPattes extends Robot {
+
+    // Constantes (!= attributs: car partagé par toutes les instances de la classe:
+    // cad ne prend pas de place en mémoire à chaque instantiation de classe !)
+    private static final int CAPACITE_RESERVOIR = Integer.MAX_VALUE; // Réservoir "infini"
+    private static final int TEMPS_REMPLISSAGE = 0; // Pas besoin de remplissage
+    private static final int TEMPS_VERSEMENT = 1;
+    private static final int QUANTITE_VERSEMENT = 10;
+    private static final double VITESSE_BASE = 30.0; // km/h
+    private static final double VITESSE_ROCHE = 10.0; // km/h
+
+    public RobotAPattes(Case position, Carte carte, double vitesse) {
+        super(position, carte, CAPACITE_RESERVOIR,
+                position.getNature() == NatureTerrain.ROCHE ? Math.min(vitesse, VITESSE_ROCHE)
+                        : Math.min(vitesse, VITESSE_BASE),
+                TEMPS_REMPLISSAGE, TEMPS_VERSEMENT, QUANTITE_VERSEMENT);
+    }
+
+    public RobotAPattes(Case position, Carte carte) {
+        this(position, carte, position.getNature() == NatureTerrain.ROCHE ? VITESSE_ROCHE : VITESSE_BASE);
+    }
+
+    @Override
+    public double getVitesse(NatureTerrain terrain) {
+        if (!peutSeDeplacer(terrain)) {
+            return 0;
+        }
+        return terrain == NatureTerrain.ROCHE ? VITESSE_ROCHE / 3.6 : VITESSE_BASE / 3.6;
+    }
+
+    @Override
+    public String getImagePath() {
+        return "robot_a_pattes.png";
+    }
+
+    @Override
+    public boolean peutSeDeplacer(NatureTerrain terrain) {
+        return terrain != NatureTerrain.EAU;
+    }
+
+    @Override
+    public boolean peutRemplir(Case position) {
+        return true; // N'a jamais besoin de se remplir donc on renvoit tjrs true par défaut
+    }
+
+    @Override
+    public void remplirReservoir() {
+        // ne rien faire
+    }
+
+    @Override
+    public void deverserEau(int volume) {
+        // On ne change pas la quantite d'eau restant dans le reservoir,
+        // sinon on aura un probleme si quand le réservoir sera vide (ce qui est sensé
+        // être impossible)
+    }
+
+    @Override
+    public String toString() {
+        return "Robot à pattes [position=" + super.getPosition()
+                + ", capaciteReservoir=" + super.getCapaciteReservoir() + ", quantiteEau=" + super.getQuantiteEau()
+                + ", vitesse=" + super.getVitesse() + ", tempsRemplissage=" + super.getTempsRemplissage()
+                + ", tempsVersment=" + super.getQuantiteVersment() + ", quantiteVersment=" + super.getQuantiteVersment()
+                + "]";
+    }
+}
+===== ./donnees/carte/Case.java =====
+package donnees.carte;
+
+import java.util.Objects;
+
+public class Case {
+
+    private final int ligne;
+    private final int colonne;
+    private final NatureTerrain nature;
+
+    public Case(int ligne, int colonne, NatureTerrain nature) {
+
+        if (ligne < 0 || colonne < 0) {
+            throw new IllegalArgumentException("Les coordonées d'une case dovent être positives.");
+        }
+        if (nature == null) {
+            throw new NullPointerException("La nature de la case ne peut pas être nulle.");
+        }
+
+        this.ligne = ligne;
+        this.colonne = colonne;
+        this.nature  = nature;
+    }
+
+    public Case(Case c){
+        this(c.ligne, c.colonne, c.nature);
+    }
+
+
+    public int getLigne(){
+        return this.ligne;
+    }
+
+    public int getColonne(){
+        return this.colonne;
+    }
+
+    public NatureTerrain getNature(){
+        return this.nature;
+    }
+
+    @Override
+    public String toString(){
+        return "Case[ligne=[" + ligne + "]" + ", colonne=" + colonne + ", nature=" + nature + "]";
+    }
+
+    @Override
+    public boolean equals(Object other){
+        // Si les identique en mémoire on n'a pas besoin de s'embêter à verifier (+ efficace) ...
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof Case)) {
+            return false;
+        }
+        Case c = (Case) other;
+        return this.ligne == c.ligne &&
+               this.colonne == c.colonne &&
+               this.nature == c.nature;
+    }
+
+    @Override
+    public int hashCode(){
+        return Objects.hash(ligne, colonne, nature);
+    }
+}
+===== ./donnees/carte/Carte.java =====
+package donnees.carte;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.List;
+
+public class Carte {
+    
+    // je l'aurais bien rendu finial mais si on fait on est obligé 
+    // de l'initialiser dans le constructeur ce qui ne nous est pas permis par l'ULM
+    private int tailleCases;
+    private Case[][] cases;
+
+
+    public Carte(int nbLignes, int nbColonnes, int tailleCases) {
+        if (nbLignes < 0 || nbColonnes < 0 || tailleCases < 0) {
+            throw new IllegalArgumentException("Le nombres de lignes, de colonnes, et la taille des cases doit être positives.");
+        }
+        this.tailleCases = tailleCases;
+        this.cases = new Case[nbLignes][nbColonnes];
+    }
+
+    public Carte(Carte carte) {
+        if (carte == null) {
+            throw new IllegalArgumentException("La carte ne peut pas être null");
+        }
+        this.tailleCases = carte.tailleCases;
+        this.cases = new Case[carte.getNbLignes()][carte.getNbColonnes()];
+        for (int i = 0; i < carte.getNbLignes(); i++) {
+            for (int j = 0; j < carte.getNbColonnes(); j++) {
+                this.cases[i][j] = new Case(carte.getCase(i, j));
+            }
+        }
+    }
+
+    public void setCase(Case nouvelleCase) {
+        if (nouvelleCase == null) {
+            throw new IllegalArgumentException("La case ne peut pas être null");
+        }
+        int lig = nouvelleCase.getLigne();
+        int col = nouvelleCase.getColonne();
+        this.cases[lig][col] = nouvelleCase;
+    }
+
+
+    public int getNbLignes() {
+        return this.cases.length;
+    }
+
+
+    public int getNbColonnes() {
+        return this.cases[0].length;
+    }
+
+
+    public int getTailleCases() {
+        return this.tailleCases;
+    }
+
+
+    public Case getCase(int lig, int col) {
+        if (lig < 0 || lig >= getNbLignes() || col < 0 || col >= getNbColonnes()) {
+            throw new IllegalArgumentException("Coordonnées de case invalides");
+        }
+        return this.cases[lig][col];
+    }
+
+
+    public Direction getDirection(Case currentCase, Case destination) {
+        if (currentCase == null || destination == null) {
+            throw new IllegalArgumentException("La case source ou la destination ne peut pas être null");
+        }
+        int currentLine = currentCase.getLigne();
+        int currentColumn = currentCase.getColonne();
+        int destinationLine = destination.getLigne();
+        int destinationColumn = destination.getColonne();
+    
+        if (currentLine == destinationLine && currentColumn == destinationColumn) {
+            throw new IllegalArgumentException("La case source et la destination sont identiques");
+        } else if (currentLine == destinationLine) {
+            if (currentColumn < destinationColumn) {
+                return Direction.EST;
+            } else {
+                return Direction.OUEST;
+            }
+        } else if (currentColumn == destinationColumn) {
+            if (currentLine < destinationLine) {
+                return Direction.SUD;
+            } else {
+                return Direction.NORD;
+            }
+        } else {
+            throw new IllegalArgumentException("Les cases ne sont pas alignées horizontalement ou verticalement");
+        }
+    }
+
+
+    public boolean voisinExiste(Case src, Direction dir){
+        if (src == null || dir == null) {
+            throw new IllegalArgumentException("La case source ou la direction ne peut pas être null");
+        }
+        int nouvLig = src.getLigne();
+        int nouvCol = src.getColonne();
+
+        switch (dir) {
+            case NORD: 
+                nouvLig--;
+                break;
+            case SUD: 
+                nouvLig++;
+                break;
+            case EST:
+                nouvCol++;
+                break;
+            case OUEST:
+                nouvCol--;
+                break;
+            default:
+            throw new IllegalArgumentException("La direction doit valoir: NORD ou SUD ou EST ou OUEST.");
+        }
+
+        return nouvLig >= 0 && nouvLig < getNbLignes() && 
+               nouvCol >= 0 && nouvCol < getNbColonnes();  
+    }
+
+
+    public Case getVoisin(Case src, Direction dir){
+        if (src == null || dir == null) {
+            throw new IllegalArgumentException("La case source ou la direction ne peut pas être null");
+        }
+        if (!voisinExiste(src, dir)) {
+            throw new IllegalArgumentException("Pas de voisin dans cette direction");
+        }
+        
+        int nouvLig = src.getLigne();
+        int nouvCol = src.getColonne();
+        
+        switch (dir) {
+            case NORD: 
+                nouvLig--; 
+                break;
+            case SUD: 
+                nouvLig++; 
+                break;
+            case EST: 
+                nouvCol++; 
+                break;
+            case OUEST: 
+                nouvCol--; 
+                break;
+            default:
+                throw new IllegalArgumentException("La direction doit valoir: NORD ou SUD ou EST ou OUEST.");
+        }
+        
+        return cases[nouvLig][nouvCol];
+    }
+
+    public List<Case> listeDesVoisins(Case caseSource) {
+        List<Case> list = new ArrayList<>();
+        for (Direction dir : Direction.values()) {
+            if (this.voisinExiste(caseSource, dir)){
+                list.add(this.getVoisin(caseSource, dir));
+            }
+        }
+        return list;
+    }
+
+    @Override
+    public String toString(){
+        // Car si on utilise juste un "String", vu que se sont des objets immuables, a chaque 
+        // fois qu'on veut concaténer cela créer un nouvel objet... (pas ouf)
+        StringBuilder resultat = new StringBuilder();
+
+        resultat.append("Cartes[tailleCases=").append(this.tailleCases).append(", cases=\n");
+        
+        for (int i = 0; i < getNbLignes(); i++) {
+            for (int j = 0; j < getNbColonnes(); j++) {
+                if (cases[i][j] != null) {
+                    resultat.append(cases[i][j].toString());
+                } else {
+                    resultat.append("null");
+                }
+                if (j < getNbColonnes() - 1) {
+                    resultat.append(" ");
+                }
+            }
+            if (i < getNbLignes() - 1) {
+                resultat.append("\n");
+            }
+        }
+        resultat.append("\n]");
+    
+        return resultat.toString();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) { 
+            return true;
+        }
+        if (!(other instanceof Carte)) {
+            return false;
+        }
+        
+        Carte c = (Carte) other;
+        if (this.tailleCases != c.tailleCases) return false;
+        if (getNbLignes() != c.getNbLignes() || getNbColonnes() != c.getNbColonnes()){
+            return false;
+        }
+        
+        for (int i = 0; i < getNbLignes(); i++) {
+            for (int j = 0; j < getNbColonnes(); j++) {
+                if (!Objects.equals(cases[i][j], c.cases[i][j])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(tailleCases, Arrays.deepHashCode(cases));
+    }
+   
+}
+===== ./donnees/carte/NatureTerrain.java =====
+package donnees.carte;
+
+public enum NatureTerrain {
+    EAU,
+    FORET, 
+    ROCHE, 
+    TERRAIN_LIBRE, 
+    HABITAT;
+
+    public String getImagePath() {
+        switch (this) {
+            case EAU :
+                return "eau.png";
+            case FORET :
+                return "foret.png";
+            case ROCHE :
+                return "roche.png";
+            case TERRAIN_LIBRE :
+            return "terrain_libre.png";
+            case HABITAT :
+                return "habitat.png";
+            default :
+                throw new IllegalArgumentException("Cette nature de terrrain n'as pas d'image");
+        }
+    }
+}
+===== ./donnees/carte/Direction.java =====
+package donnees.carte;
+
+public enum Direction {
+    NORD,
+    SUD,
+    EST,
+    OUEST;
+}
+===== ./donnees/incendie/Incendie.java =====
+package donnees.incendie;
+
+import donnees.carte.Case;
+import java.util.Objects;
+
+public class Incendie {
+
+    private Case position;
+    private int eauNecessaire;
+
+    public Incendie(Case position, int eauNecessaire) {
+        if (position == null) {
+            throw new IllegalArgumentException("Position ne peut pas être nulle");
+        }
+        if (eauNecessaire < 0) {
+            throw new IllegalArgumentException("l'Eau necessaire pour éteindre l'incendie doit être positif");
+        }
+        this.position = position;
+        this.eauNecessaire = eauNecessaire;
+    }
+
+    public Incendie(Incendie i) {
+        this(new Case(i.position), i.eauNecessaire);
+    }
+
+    public Case getPosition() {
+        return this.position;
+    }
+
+    public int getEauNecessaire() {
+        return this.eauNecessaire;
+    }
+
+
+    public void versementEau(int eauVerse) {
+        if (eauVerse < 0) {
+            throw new IllegalArgumentException("L'eau a versé doit être en quantité positive");
+        }
+        int temp = getEauNecessaire() - eauVerse;
+        this.eauNecessaire = temp > 0 ? temp : 0;
+    }
+
+    @Override
+    public String toString() {
+        return "Incendie[position=" + position + ", eauNecessaire=" + eauNecessaire + "]";
+    }
+
+    @Override
+    public boolean equals(Object other){
+        // Si les identique en mémoire on n'a pas besoin de s'embêter à verifier (+ efficace) ...
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof Incendie)) {
+            return false;
+        }
+        Incendie i = (Incendie) other;
+        return this.position.equals(i.position) &&
+               this.eauNecessaire == i.eauNecessaire;
+    }
+
+    @Override
+    public int hashCode(){
+        return Objects.hash(position, eauNecessaire);
+    }
+}===== ./parcours/CaseTemps.java =====
+package parcours;
+import donnees.carte.*;
+
+public class CaseTemps {
+    private Case caseCourante;
+    private long temps;
+
+    public CaseTemps(Case caseCourante, long temps) {
+        this.caseCourante = caseCourante;
+        this.temps = temps;
+    }
+
+    public Case getCaseCourante() {
+        return caseCourante;
+    }
+
+    public long getTemps() {
+        return temps;
+    }
+
+    @Override
+    public String toString() {
+        return "CaseTemps{" +
+                "caseCourante=" + caseCourante +
+                ", temps=" + temps +
+                '}';
+    }
+}
+
+===== ./parcours/PlusCourtChemin.java =====
+package parcours;
+
+import java.util.Comparator;
+import java.util.PriorityQueue;
+
+import donnees.carte.*;
+import donnees.robots.*;
+
+public class PlusCourtChemin {
+    
+    public static long tempsDeplacement(Robot robot, Case depart, Case arrive) {
+        int tailleCase = robot.getCarte().getTailleCases();
+        double vitesseDepart = robot.getVitesse(depart.getNature());
+        double vitesseArrive = robot.getVitesse(arrive.getNature());
+        double vitesseMoyenne = (vitesseDepart + vitesseArrive) / 2;
+        return robot.peutSeDeplacer(depart.getNature()) && robot.peutSeDeplacer(arrive.getNature()) ? Math.round((tailleCase / vitesseMoyenne)) : Long.MAX_VALUE;
+    }
+
+    public static Chemin dijkstra(Robot robot, Case depart, Case arrive, long date) {     
+        int nbLignes = robot.getCarte().getNbLignes();
+        int nbColonnes = robot.getCarte().getNbColonnes();
+        long[][] distances = new long[nbLignes][nbColonnes];
+        Chemin[][] chemins  = new Chemin[nbLignes][nbColonnes];
+        for (int i = 0; i < nbLignes; i++) {
+            for (int j = 0; j < nbColonnes; j++) {
+                distances[i][j] = Long.MAX_VALUE;
+                chemins[i][j] = new Chemin();
+            }
+        }
+        distances[depart.getLigne()][depart.getColonne()] = date;
+        chemins[depart.getLigne()][depart.getColonne()].addElement(depart, date);
+        PriorityQueue<Case> queue = new PriorityQueue<>(Comparator.comparing(elem -> distances[elem.getLigne()][elem.getColonne()]));
+        queue.add(depart);
+        while (!queue.isEmpty()) {
+            Case current = queue.poll();
+            if (current.equals(arrive)) {
+                return chemins[current.getLigne()][current.getColonne()];
+            }
+
+            if (!robot.peutSeDeplacer(current.getNature())) {
+                continue;
+            }
+
+            for (Direction dir : Direction.values()) {
+                if (!robot.getCarte().voisinExiste(current, dir)) {
+                    continue;
+                }
+                if (!robot.peutSeDeplacer(robot.getCarte().getVoisin(current, dir).getNature())) {
+                    continue;
+                }
+                Case voisin = robot.getCarte().getVoisin(current, dir);
+                long newDistance = distances[current.getLigne()][current.getColonne()] + tempsDeplacement(robot, current, voisin);
+
+                if (newDistance < distances[voisin.getLigne()][voisin.getColonne()]) {
+                    distances[voisin.getLigne()][voisin.getColonne()] = newDistance;
+                    chemins[voisin.getLigne()][voisin.getColonne()] = chemins[current.getLigne()][current.getColonne()].copieChemin(); 
+                    chemins[voisin.getLigne()][voisin.getColonne()].addElement(voisin, newDistance);
+                    queue.add(voisin);
+                }
+            }
+            
+        }
+        throw new RuntimeException("Aucun chemin trouvé entre les cases de départ et d'arrivée.");
+    }
+
+    public static Chemin dijkstraPourEau(Robot robot, Case depart, Case arrive, long date) {
+
+        if (arrive == null) {
+            throw new IllegalArgumentException("La destination ne peut pas être nulle.");
+        }
+        if (arrive.getNature() != NatureTerrain.EAU) {
+            throw new IllegalArgumentException("Ca doit être de l'eau");
+        }
+        int nbLignes = robot.getCarte().getNbLignes();
+        int nbColonnes = robot.getCarte().getNbColonnes();
+        long[][] distances = new long[nbLignes][nbColonnes];
+        Chemin[][] chemins  = new Chemin[nbLignes][nbColonnes];
+        for (int i = 0; i < nbLignes; i++) {
+            for (int j = 0; j < nbColonnes; j++) {
+                distances[i][j] = Long.MAX_VALUE;
+                chemins[i][j] = new Chemin();
+            }
+        }
+        distances[depart.getLigne()][depart.getColonne()] = date;
+        chemins[depart.getLigne()][depart.getColonne()].addElement(depart, date);
+        PriorityQueue<Case> queue = new PriorityQueue<>(Comparator.comparing(elem -> distances[elem.getLigne()][elem.getColonne()]));
+        queue.add(depart);
+        while (!queue.isEmpty()) {
+            Case current = queue.poll();
+            if (current.equals(arrive)) {
+                return chemins[current.getLigne()][current.getColonne()];
+            }
+            if (!robot.peutSeDeplacer(current.getNature())) {
+                continue;
+            }
+            for (Direction dir : Direction.values()) {
+                if (!robot.getCarte().voisinExiste(current, dir)) {
+                    continue;
+                }
+                Case voisin = robot.getCarte().getVoisin(current, dir);
+                if (voisin.getNature() != NatureTerrain.EAU && !robot.peutSeDeplacer(voisin.getNature())) {
+                    continue;
+                }
+                long newDistance = distances[current.getLigne()][current.getColonne()] + tempsDeplacement(robot, current, voisin);
+                if (newDistance < distances[voisin.getLigne()][voisin.getColonne()]) {
+                    distances[voisin.getLigne()][voisin.getColonne()] = newDistance;
+                    chemins[voisin.getLigne()][voisin.getColonne()] = chemins[current.getLigne()][current.getColonne()].copieChemin(); 
+                    chemins[voisin.getLigne()][voisin.getColonne()].addElement(voisin, newDistance);
+                    queue.add(voisin);
+                }
+            }
+        }
+        throw new RuntimeException("Aucun chemin vers l'eau trouvé depuis la position du robot.");
+    }
+}
+===== ./parcours/Chemin.java =====
+package parcours;
+
+import java.util.LinkedList;
+import donnees.carte.*;
+
+public class Chemin {
+        
+    private LinkedList<CaseTemps> cheminCases;
+
+    public Chemin() {
+        this.cheminCases = new LinkedList<>();
+    }
+
+
+    public void addElement(Case c, long t) {
+        this.cheminCases.add(new CaseTemps(c, t));
+    }
+
+
+
+
+    public Chemin copieChemin(){
+        Chemin cheminCopy = new Chemin();
+        for(CaseTemps elem : this.cheminCases){
+            cheminCopy.addElement(elem.getCaseCourante(), elem.getTemps());
+        }
+        return cheminCopy;
+    }
+
+    public LinkedList<CaseTemps> getCheminCases() {
+        return cheminCases;
+    }
+
+    @Override
+    public String toString() {
+        return "Chemin{" +
+                "cheminCases=" + cheminCases +
+                '}';
+    }
+
+}
+
+
+===== ./simulation/Simulateur.java =====
+package simulation;
+
+import gui.GUISimulator;
+import gui.ImageElement;
+import gui.Simulable;
+
+import donnees.carte.*;
+import donnees.robots.*;
+import donnees.incendie.*;
+import evenements.*;
+import io.LecteurDonnees;
+
+import java.util.PriorityQueue;
+
+import java.io.FileNotFoundException;
+import java.util.zip.DataFormatException;
+
+public class Simulateur implements Simulable {
+    private GUISimulator gui;
+    private DonneesSimulation donnees;
+    private long dateSimulation;
+    private String fichierDonnees;
+    private PriorityQueue<Evenement> evenements;
+
+    // Attributs pour les dimensions
+    private int tailleCase;
+    private int decalageX;
+    private int decalageY;
+
+    private ChefPompier chef;
+
+    public Simulateur(GUISimulator gui, String fichierDonnees) {
+        this.gui = gui;
+        this.fichierDonnees = fichierDonnees;
+        this.dateSimulation = 0;
+        this.evenements = new PriorityQueue<>();
+        chargerDonnees();
+        this.chef = new ChefPompier(this.getDonnees());
+        gui.setSimulable(this);
+        calculerDimensions();
+        dessine();
+    }
+
+    private void calculerDimensions() {
+        Carte carte = donnees.getCarte();
+        int hauteur = gui.getPanelHeight() / carte.getNbLignes();
+        int largeur = gui.getPanelWidth() / carte.getNbColonnes();
+        this.tailleCase = Math.min(hauteur, largeur);
+
+        this.decalageY = (largeur < hauteur) ? (gui.getPanelHeight() - carte.getNbLignes() * tailleCase) / 2 : 0;
+        this.decalageX = (largeur < hauteur) ? 0 : (gui.getPanelWidth() - carte.getNbColonnes() * tailleCase) / 2;
+    }
+
+    private void chargerDonnees() {
+        try {
+            this.donnees = LecteurDonnees.creeDonnees(fichierDonnees);
+        } catch (FileNotFoundException e) {
+            System.err.println("Erreur : fichier " + fichierDonnees + " non trouvé");
+            e.printStackTrace();
+            System.exit(1);
+        } catch (DataFormatException e) {
+            System.err.println("Erreur dans le format des données");
+            e.printStackTrace();
+            System.exit(1);
+        }
+    }
+
+    public DonneesSimulation getDonnees() {
+        return this.donnees;
+    }
+
+    public long getDateSimulation() {
+        return this.dateSimulation;
+    }
+
+    private void dessine() {
+        gui.reset();
+        dessineCarte();
+        dessineIncendies();
+        dessineRobots();
+        gui.repaint();
+    }
+
+    private void dessineCarte() {
+        Carte carte = donnees.getCarte();
+        for (int i = 0; i < carte.getNbLignes(); i++) {
+            for (int j = 0; j < carte.getNbColonnes(); j++) {
+                dessineCase(j * tailleCase + decalageX, i * tailleCase + decalageY,
+                        carte.getCase(i, j), tailleCase);
+            }
+        }
+    }
+
+    private void dessineCase(int x, int y, Case caseSrc, int tailleCase) {
+        gui.addGraphicalElement(new ImageElement(x, y,
+                "assets/decors/" + caseSrc.getNature().getImagePath(),
+                tailleCase, tailleCase, null));
+    }
+
+    private void dessineIncendies() {
+        for (Incendie incendie : donnees.getIncendies()) {
+            if (incendie.getEauNecessaire() > 0) {
+                int y = incendie.getPosition().getLigne() * tailleCase + decalageY + tailleCase / 4;
+                int x = incendie.getPosition().getColonne() * tailleCase + decalageX + tailleCase / 4;
+                gui.addGraphicalElement(new ImageElement(x, y, "assets/feu.png",
+                        tailleCase / 2, tailleCase / 2, null));
+            }
+        }
+    }
+
+    private void dessineRobots() {
+        for (Robot robot : donnees.getRobots()) {
+            int y = robot.getPosition().getLigne() * tailleCase + decalageY + tailleCase / 4;
+            int x = robot.getPosition().getColonne() * tailleCase + decalageX + tailleCase / 4;
+            gui.addGraphicalElement(new ImageElement(x, y,
+                    "assets/robots/" + robot.getImagePath(),
+                    tailleCase / 2, tailleCase / 2, null));
+        }
+    }
+
+    public void ajouterEvenement(Evenement e) {
+        this.evenements.add(e);
+    }
+
+    private void incrementeDate() {
+        if (!evenements.isEmpty()) {
+            this.dateSimulation = evenements.peek().getDate();
+        } else {
+            this.dateSimulation++;
+        }
+    }
+
+    public boolean simulationTerminee() {
+        return evenements.isEmpty();
+    }
+
+    @Override
+    public void next() {
+        // On appelle la stratégie AVANT d'incrémenter, pour que les événements
+        // qu'elle génère soient bien planifiés dans le futur.
+        chef.strategie(this);
+        incrementeDate();
+        while (!simulationTerminee() && evenements.peek().getDate() <= dateSimulation) {
+            Evenement e = evenements.poll();
+            e.execute();
+        }
+        dessine();
+    }
+
+    @Override
+    public void restart() {
+        this.dateSimulation = 0;
+        this.evenements = new PriorityQueue<>();
+        chargerDonnees();
+        this.chef = new ChefPompier(this.getDonnees());
+        gui.setSimulable(this);
+        calculerDimensions();
+        dessine();
+    }
+
+    public void scenario0() {
+        // Deplacer le 1er robot (drone) vers le nord, quatre fois de suite.
+        // Erreur: le robot est sortie de la carte.
+        Robot robot = donnees.getRobots().get(0);
+        robot.deplacer(Direction.NORD, 1, this);
+        robot.deplacer(Direction.NORD, this);
+        robot.deplacer(Direction.NORD, this);
+        robot.deplacer(Direction.NORD, this);
+        robot.deplacer(Direction.NORD, this);
+    }
+
+    public void scenario0Bis() {
+        Robot robot = donnees.getRobots().get(0);
+        for (int i = 1; i <= 4; i++) {
+            Evenement deplacement = new DeplacementRobot(robot, i, Direction.NORD);
+            this.ajouterEvenement(deplacement);
+        }
+    }
+
+    public void scenario1() {
+        Robot robot = donnees.getRobots().get(1);
+        robot.deplacer(Direction.NORD, this);
+        Incendie incendie = donnees.getIncendies().stream()
+                .filter(i -> i.getPosition().equals(donnees.getCarte().getCase(5, 5)))
+                .findFirst()
+                .orElse(null);
+
+        robot.verser(incendie, this);
+
+        robot.deplacer(Direction.OUEST, this);
+        robot.deplacer(Direction.OUEST, this);
+
+        robot.remplir(this);
+
+        robot.deplacer(Direction.EST, this);
+        robot.deplacer(Direction.EST, this);
+
+        robot.verser(incendie, this);
+    }
+
+    public void scenario1Bis() {
+        Robot robot = donnees.getRobots().get(1);
+        Evenement deplacement1 = new DeplacementRobot(robot, 1, Direction.NORD);
+        this.ajouterEvenement(deplacement1);
+
+        Incendie incendie = donnees.getIncendies().stream()
+                .filter(i -> i.getPosition().equals(donnees.getCarte().getCase(5, 5)))
+                .findFirst()
+                .orElse(null);
+        Evenement versement = new Extinction(2, robot, incendie, this.getDonnees());
+        this.ajouterEvenement(versement);
+
+        Evenement deplacement2 = new DeplacementRobot(robot, 3, Direction.OUEST);
+        Evenement deplacement3 = new DeplacementRobot(robot, 4, Direction.OUEST);
+        this.ajouterEvenement(deplacement2);
+        this.ajouterEvenement(deplacement3);
+
+        Evenement remplissage = new Remplissage(5, robot);
+        this.ajouterEvenement(remplissage);
+
+        Evenement deplacement4 = new DeplacementRobot(robot, 6, Direction.EST);
+        Evenement deplacement5 = new DeplacementRobot(robot, 7, Direction.EST);
+        this.ajouterEvenement(deplacement4);
+        this.ajouterEvenement(deplacement5);
+
+        incendie = donnees.getIncendies().stream()
+                .filter(i -> i.getPosition().equals(donnees.getCarte().getCase(5, 5)))
+                .findFirst()
+                .orElse(null);
+
+        versement = new Extinction(8, robot, incendie, this.getDonnees());
+        this.ajouterEvenement(versement);
+    }
+
+    public void testDijkstra() {
+        Robot robot = donnees.getRobots().get(2);
+        Case arrivee = donnees.getCarte().getCase(4, 1);
+        long dateDebut = this.dateSimulation;
+        robot.parcourir(this, arrivee, dateDebut);
+    }
+}
+===== ./simulation/DonneesSimulation.java =====
+package simulation;
+
+import donnees.carte.*;
+import donnees.robots.*;
+import donnees.incendie.*;
+
+import java.util.List;
+
+
+public class DonneesSimulation {
+    
+    private Carte carte;
+    private List<Incendie> incendies;
+    private List<Robot> robots;
+
+    public DonneesSimulation(Carte carte, List<Robot> robots, List<Incendie> incendies) {
+        this.carte = carte;
+        this.robots = robots;
+        this.incendies = incendies;
+    }
+
+    public Carte getCarte() {
+        return this.carte;
+    }
+    
+    public List<Incendie> getIncendies() {
+        return this.incendies;
+    }
+
+    public List<Robot> getRobots() {
+        return this.robots;
+    }
+
+    public void setCarte(Carte carte) {
+        this.carte = carte;
+    }
+
+    public void setIncendies(List<Incendie> incendies) {
+        this.incendies = incendies;
+    }
+
+    public void setRobots(List<Robot> robots) {
+        this.robots = robots;
+    }
+
+    public void retirerIncendie(Incendie incendie) {
+        this.incendies.remove(incendie);
+    }
+
+    public void ajouterIncendie(Incendie incendie) {
+        this.incendies.add(incendie);
+    }
+
+    public void ajouterRobot(Robot robot) {
+        this.robots.add(robot);
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("DonneesSimulation:\n");
+        sb.append("====================\n\n");
+        
+        sb.append("CARTE:\n");
+        sb.append("------\n");
+        sb.append("Dimensions: ").append(carte.getNbLignes()).append("x").append(carte.getNbColonnes()).append("\n");
+        sb.append("Taille des cases: ").append(carte.getTailleCases()).append("\n\n");
+        
+        sb.append("INCENDIES (").append(incendies.size()).append("):\n");
+        sb.append("--------------\n");
+        for (int i = 0; i < incendies.size(); i++) {
+            sb.append("Incendie ").append(i).append(": ").append(incendies.get(i)).append("\n");
+        }
+        sb.append("\n");
+        
+        sb.append("ROBOTS (").append(robots.size()).append("):\n");
+        sb.append("-----------\n");
+        for (int i = 0; i < robots.size(); i++) {
+            sb.append("Robot ").append(i).append(": ").append(robots.get(i)).append("\n");
+        }
+        
+        return sb.toString();
+    }
+
+}===== ./io/LecteurDonnees.java =====
+package io;
+
+import donnees.carte.*;
+import donnees.incendie.*;
+import donnees.robots.*;
+import simulation.DonneesSimulation;
+
+import java.io.*;
+import java.util.*;
+import java.util.zip.DataFormatException;
+
+
+
+/**
+ * Lecteur de cartes au format spectifié dans le sujet.
+ * Les données sur les cases, robots puis incendies sont lues dans le fichier,
+ * puis simplement affichées.
+ * A noter: pas de vérification sémantique sur les valeurs numériques lues.
+ *
+ * IMPORTANT:
+ *
+ * Cette classe ne fait que LIRE les infos et les afficher.
+ * A vous de modifier ou d'ajouter des méthodes, inspirées de celles présentes
+ * (ou non), qui CREENT les objets au moment adéquat pour construire une
+ * instance de la classe DonneesSimulation à partir d'un fichier.
+ *
+ * Vous pouvez par exemple ajouter une méthode qui crée et retourne un objet
+ * contenant toutes les données lues:
+ *    public static DonneesSimulation creeDonnees(String fichierDonnees);
+ * Et faire des méthode creeCase(), creeRobot(), ... qui lisent les données,
+ * créent les objets adéquats et les ajoutent ds l'instance de
+ * DonneesSimulation.
+ */
+public class LecteurDonnees {
+
+
+    /**
+     * Lit et affiche le contenu d'un fichier de donnees (cases,
+     * robots et incendies).
+     * Ceci est méthode de classe; utilisation:
+     * LecteurDonnees.lire(fichierDonnees)
+     * @param fichierDonnees nom du fichier à lire
+     */
+    public static void lire(String fichierDonnees)
+        throws FileNotFoundException, DataFormatException {
+        System.out.println("\n == Lecture du fichier" + fichierDonnees);
+        LecteurDonnees lecteur = new LecteurDonnees(fichierDonnees);
+        lecteur.lireCarte();
+        lecteur.lireIncendies();
+        lecteur.lireRobots();
+        scanner.close();
+        System.out.println("\n == Lecture terminee");
+    }
+
+    /**
+     * Crée et retourne une instance de DonneesSimulation à partir d'un fichier
+     * @param fichierDonnees chemin vers le fichier de données
+     * @return DonneesSimulation contenant toutes les données lues
+     */
+    public static DonneesSimulation creeDonnees(String fichierDonnees) 
+        throws FileNotFoundException, DataFormatException {
+        LecteurDonnees lecteur = new LecteurDonnees(fichierDonnees);
+        Carte carte = lecteur.creeCarte();
+        List<Incendie> incendies = lecteur.creeIncendies(carte);
+        List<Robot> robots = lecteur.creeRobots(carte);
+        scanner.close();
+        return new DonneesSimulation(carte, robots, incendies);
+    }
+
+    // Tout le reste de la classe est prive!
+
+    private static Scanner scanner;
+
+    /**
+     * Constructeur prive; impossible d'instancier la classe depuis l'exterieur
+     * @param fichierDonnees nom du fichier a lire
+     */
+    private LecteurDonnees(String fichierDonnees)
+        throws FileNotFoundException {
+        scanner = new Scanner(new File(fichierDonnees));
+        scanner.useLocale(Locale.US);
+    }
+
+    /**
+     * Lit et affiche les donnees de la carte.
+     * @throws ExceptionFormatDonnees
+     */
+    private void lireCarte() throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int nbLignes = scanner.nextInt();
+            int nbColonnes = scanner.nextInt();
+            int tailleCases = scanner.nextInt();	// en m
+            System.out.println("Carte " + nbLignes + "x" + nbColonnes
+                    + "; taille des cases = " + tailleCases);
+
+            for (int lig = 0; lig < nbLignes; lig++) {
+                for (int col = 0; col < nbColonnes; col++) {
+                    lireCase(lig, col);
+                }
+            }
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbLignes nbColonnes tailleCases");
+        }
+        // une ExceptionFormat levee depuis lireCase est remontee telle quelle
+    }
+
+
+    private Carte creeCarte() throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int nbLignes = scanner.nextInt();
+            int nbColonnes = scanner.nextInt();
+            int tailleCases = scanner.nextInt();
+
+            Carte carte = new Carte(nbLignes, nbColonnes, tailleCases);
+
+            for (int lig = 0; lig < nbLignes; lig++) {
+                for (int col = 0; col < nbColonnes; col++) {
+                    Case nouvelleCase = creeCase(lig, col);
+                    carte.setCase(nouvelleCase);
+                }
+            }
+            return carte;
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbLignes nbColonnes tailleCases");
+        }
+    }
+
+
+    /**
+     * Lit et affiche les donnees d'une case.
+     */
+    private void lireCase(int lig, int col) throws DataFormatException {
+        ignorerCommentaires();
+        System.out.print("Case (" + lig + "," + col + "): ");
+        String chaineNature = new String();
+        //		NatureTerrain nature;
+
+        try {
+            chaineNature = scanner.next();
+            // si NatureTerrain est un Enum, vous pouvez recuperer la valeur
+            // de l'enum a partir d'une String avec:
+            //			NatureTerrain nature = NatureTerrain.valueOf(chaineNature);
+
+            verifieLigneTerminee();
+
+            System.out.print("nature = " + chaineNature);
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format de case invalide. "
+                    + "Attendu: nature altitude [valeur_specifique]");
+        }
+
+        System.out.println();
+    }
+
+    private Case creeCase(int lig, int col) throws DataFormatException {
+        ignorerCommentaires();
+        try {
+
+            String chaineNature = scanner.next();
+            NatureTerrain nature = NatureTerrain.valueOf(chaineNature);
+            
+            verifieLigneTerminee();
+            
+            return new Case(lig, col, nature);
+        
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format de case invalide. "
+                    + "Attendu: nature altitude [valeur_specifique]");
+        }
+    }
+
+
+    /**
+     * Lit et affiche les donnees des incendies.
+     */
+    private void lireIncendies() throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int nbIncendies = scanner.nextInt();
+            System.out.println("Nb d'incendies = " + nbIncendies);
+            for (int i = 0; i < nbIncendies; i++) {
+                lireIncendie(i);
+            }
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbIncendies");
+        }
+    }
+
+    private List<Incendie> creeIncendies(Carte carte) throws DataFormatException {
+        ignorerCommentaires();
+        List<Incendie> incendies = new ArrayList<>();
+        try {
+            int nbIncendies = scanner.nextInt();
+            for (int i = 0; i < nbIncendies; i++) {
+                incendies.add(creeIncendie(i, carte));
+            }
+            return incendies;
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbIncendies");
+        }
+    }
+
+    /**
+     * Lit et affiche les donnees du i-eme incendie.
+     * @param i
+     */
+    private void lireIncendie(int i) throws DataFormatException {
+        ignorerCommentaires();
+        System.out.print("Incendie " + i + ": ");
+
+        try {
+            int lig = scanner.nextInt();
+            int col = scanner.nextInt();
+            int intensite = scanner.nextInt();
+            if (intensite <= 0) {
+                throw new DataFormatException("incendie " + i
+                        + "nb litres pour eteindre doit etre > 0");
+            }
+            verifieLigneTerminee();
+
+            System.out.println("position = (" + lig + "," + col
+                    + ");\t intensite = " + intensite);
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format d'incendie invalide. "
+                    + "Attendu: ligne colonne intensite");
+        }
+    }
+
+
+    private Incendie creeIncendie(int i, Carte carte) throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int lig = scanner.nextInt();
+            int col = scanner.nextInt();
+            int intensite = scanner.nextInt();
+            if (intensite <= 0) {
+                throw new DataFormatException("incendie " + i
+                        + "nb litres pour eteindre doit etre > 0");
+            }
+            verifieLigneTerminee();
+
+            // On récupère la case existante de la carte au lieu de créer une nouvelle
+            // case, c'est possible car on a déjà instencier la carte... théoriquement on purrai s'en passer
+            // car on a redéfini equals pour case, mais bon ca évite d'avoir des case en trop en mémoire... 
+            Case caseEnFeu = carte.getCase(lig, col);
+            
+            return new Incendie(caseEnFeu, intensite);
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format d'incendie invalide. "
+                    + "Attendu: ligne colonne intensite");
+        }
+    }
+
+
+    /**
+     * Lit et affiche les donnees des robots.
+     */
+    private void lireRobots() throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int nbRobots = scanner.nextInt();
+            System.out.println("Nb de robots = " + nbRobots);
+            for (int i = 0; i < nbRobots; i++) {
+                lireRobot(i);
+            }
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbRobots");
+        }
+    }
+
+    private List<Robot> creeRobots(Carte carte) throws DataFormatException {
+        ignorerCommentaires();
+        List<Robot> robots = new ArrayList<>();
+        try {
+            int nbRobots = scanner.nextInt();
+            for (int i = 0; i < nbRobots; i++) {
+                robots.add(creeRobot(carte));
+            }
+            return robots;
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("Format invalide. "
+                    + "Attendu: nbRobots");
+        }
+    }
+
+    /**
+     * Lit et affiche les donnees du i-eme robot.
+     * @param i
+     */
+    private void lireRobot(int i) throws DataFormatException {
+        ignorerCommentaires();
+        System.out.print("Robot " + i + ": ");
+
+        try {
+            int lig = scanner.nextInt();
+            int col = scanner.nextInt();
+            System.out.print("position = (" + lig + "," + col + ");");
+            String type = scanner.next();
+
+            System.out.print("\t type = " + type);
+
+
+            // lecture eventuelle d'une vitesse du robot (entier)
+            System.out.print("; \t vitesse = ");
+            String s = scanner.findInLine("(\\d+)");	// 1 or more digit(s) ?
+            // pour lire un flottant:    ("(\\d+(\\.\\d+)?)");
+
+            if (s == null) {
+                System.out.print("valeur par defaut");
+            } else {
+                int vitesse = Integer.parseInt(s);
+                System.out.print(vitesse);
+            }
+            verifieLigneTerminee();
+
+            System.out.println();
+
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format de robot invalide. "
+                    + "Attendu: ligne colonne type [valeur_specifique]");
+        }
+    }
+
+    private Robot creeRobot(Carte carte) throws DataFormatException {
+        ignorerCommentaires();
+        try {
+            int lig = scanner.nextInt();
+            int col = scanner.nextInt();
+            String type = scanner.next();
+            Case position = carte.getCase(lig, col);
+            
+            // On met une vitesse négatif car jamais possible 
+            // On peut donc savoir par la suite si on réussi à lire une vitesse
+            // ou non, car en cas de succès elle devient positive
+            double vitesse = -1;
+            String s = scanner.findInLine("(\\d+)");
+            if (s != null) {
+                vitesse = Double.parseDouble(s);
+            }
+            
+            verifieLigneTerminee();
+            
+            Robot robot;
+            
+            switch(type) {
+                case "DRONE":
+                    robot = vitesse != -1 ? 
+                        new Drone(position, carte, vitesse) :
+                        new Drone(position, carte);
+                    break;
+                case "ROUES":
+                    robot = vitesse != -1 ? 
+                        new RobotARoues(position, carte, vitesse) :
+                        new RobotARoues(position, carte);
+                    break;
+                case "CHENILLES":
+                    robot = vitesse != -1 ? 
+                        new RobotAChenilles(position, carte, vitesse) :
+                        new RobotAChenilles(position, carte);
+                    break;
+                case "PATTES":
+                    robot = vitesse != -1 ? 
+                        new RobotAPattes(position, carte, vitesse) :
+                        new RobotAPattes(position, carte);
+                    break;
+                default:
+                    throw new DataFormatException("Type de robot invalide: " + type);
+            }
+            
+            return robot;
+            
+        } catch (NoSuchElementException e) {
+            throw new DataFormatException("format de robot invalide. "
+                    + "Attendu: ligne colonne type [valeur_specifique]");
+        }
+    }
+
+
+    /** Ignore toute (fin de) ligne commencant par '#' */
+    private void ignorerCommentaires() {
+        while(scanner.hasNext("#.*")) {
+            scanner.nextLine();
+        }
+    }
+
+    /**
+     * Verifie qu'il n'y a plus rien a lire sur cette ligne (int ou float).
+     * @throws ExceptionFormatDonnees
+     */
+    private void verifieLigneTerminee() throws DataFormatException {
+        if (scanner.findInLine("(\\d+)") != null) {
+            throw new DataFormatException("format invalide, donnees en trop.");
+        }
+    }
+}
+===== ./tests/TestScenario0.java =====
+package tests;
+
+import simulation.Simulateur;
+import gui.GUISimulator;
+import java.awt.Color;
+import simulation.*;
+import io.*;
+
+import java.util.zip.DataFormatException;
+import java.io.FileNotFoundException;
+
+
+public class TestScenario0 {
+
+    public static void main(String[] args) {
+        try {
+            DonneesSimulation donnees = LecteurDonnees.creeDonnees("cartes/carteSujet.map");
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (DataFormatException e) {
+            e.printStackTrace();
+        }
+            GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+            Simulateur simulateur = new Simulateur(gui, "cartes/carteSujet.map");
+            // Test sans passer par les événements 
+            simulateur.scenario0();
+            // Test en passant par les événements
+            // simulateur.scenario0Bis();
+    }
+}
+===== ./tests/TestIncendie.java =====
+package tests;
+
+import donnees.carte.*;
+import donnees.incendie.Incendie;
+
+import java.util.HashSet;
+
+public class TestIncendie {
+    public static void main(String[] args) {
+        // Test 1 : Incendies identiques
+        System.out.println("=== Test 1: Incendies identiques ===");
+        Case case1 = new Case(1, 1, NatureTerrain.FORET);
+        Case case2 = new Case(1, 1, NatureTerrain.FORET);
+        Incendie incendie1 = new Incendie(case1, 100);
+        Incendie incendie2 = new Incendie(case2, 100);
+
+        System.out.println("equals: " + incendie1.equals(incendie2));
+        System.out.println("hashCode1: " + incendie1.hashCode());
+        System.out.println("hashCode2: " + incendie2.hashCode());
+
+        HashSet<Incendie> set = new HashSet<>();
+        set.add(incendie1);
+        set.add(incendie2);
+        System.out.println("Taille du HashSet: " + set.size()); // Devrait être 1
+
+        // Test 2 : Incendies différents
+        System.out.println("\n=== Test 2: Incendies différents ===");
+        Case case3 = new Case(2, 2, NatureTerrain.EAU);
+        Incendie incendie3 = new Incendie(case3, 100);
+
+        System.out.println("equals différents: " + incendie1.equals(incendie3));
+        System.out.println("hashCode1: " + incendie1.hashCode());
+        System.out.println("hashCode3: " + incendie3.hashCode());
+
+        set.add(incendie3);
+        System.out.println("Taille du HashSet après ajout: " + set.size()); // Devrait être 2
+    }
+}===== ./tests/TestDijkstra.java =====
+package tests;
+
+import simulation.Simulateur;
+import gui.GUISimulator;
+import java.awt.Color;
+
+import simulation.*;
+import io.*;
+
+import java.util.zip.DataFormatException;
+import java.io.FileNotFoundException;
+
+
+public class TestDijkstra {
+
+    public static void main(String[] args) {
+        try {
+            DonneesSimulation donnees = LecteurDonnees.creeDonnees("cartes/carteSujet.map");
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (DataFormatException e) {
+            e.printStackTrace();
+        }
+            GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+            Simulateur simulateur = new Simulateur(gui, "cartes/carteSujet.map");
+            simulateur.testDijkstra();
+    }
+}
+===== ./tests/TestSimulateur.java =====
+package tests;
+
+import java.awt.Color;
+import java.io.FileNotFoundException;
+import java.util.zip.DataFormatException;
+
+import simulation.*;
+import gui.*;
+import io.*;
+
+
+public class TestSimulateur {
+
+    public static void main(String[] args) {
+        try {
+            DonneesSimulation donnees = LecteurDonnees.creeDonnees("cartes/carteSujet.map");
+            GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+            Simulateur simulateur = new Simulateur(gui, "cartes/carteSujet.map");
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (DataFormatException e) {
+            e.printStackTrace();
+        }
+    }
+}
+===== ./tests/TestLecteurDonnees.java =====
+package tests;
+
+import io.LecteurDonnees;
+
+import java.io.FileNotFoundException;
+import java.util.zip.DataFormatException;
+
+public class TestLecteurDonnees {
+
+    public static void main(String[] args) {
+        if (args.length < 1) {
+            System.out.println("Syntaxe: java TestLecteurDonnees <nomDeFichier>");
+            System.exit(1);
+        }
+
+        try {
+            LecteurDonnees.lire(args[0]);
+        } catch (FileNotFoundException e) {
+            System.out.println("fichier " + args[0] + " inconnu ou illisible");
+        } catch (DataFormatException e) {
+            System.out.println("\n\t**format du fichier " + args[0] + " invalide: " + e.getMessage());
+        }
+    }
+
+}
+
+===== ./tests/TestScenario1.java =====
+package tests;
+
+import simulation.Simulateur;
+import gui.GUISimulator;
+import java.awt.Color;
+import simulation.*;
+import io.*;
+
+import java.util.zip.DataFormatException;
+import java.io.FileNotFoundException;
+
+
+public class TestScenario1 {
+
+    public static void main(String[] args) {
+        try {
+            DonneesSimulation donnees = LecteurDonnees.creeDonnees("cartes/carteSujet.map");
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (DataFormatException e) {
+            e.printStackTrace();
+        }
+            GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+            Simulateur simulateur = new Simulateur(gui, "cartes/carteSujet.map");
+            // Test sans passer par les événements 
+            simulateur.scenario1();
+            // Test en passant par les événements
+            // simulateur.scenario1Bis();
+    }
+}
+===== ./tests/TestLecteurDonneesInstanciation.java =====
+package tests;
+import io.LecteurDonnees;
+import simulation.DonneesSimulation;
+import java.io.FileNotFoundException;
+import java.util.zip.DataFormatException;
+
+public class TestLecteurDonneesInstanciation {
+    public static void main(String[] args) {
+        if (args.length < 1) {
+            System.out.println("Syntaxe: java TestLecteurDonneesInstanciation <nomDeFichier>");
+            System.exit(1);
+        }
+        
+        try {
+            // Création d'une instance de DonneesSimulation
+            DonneesSimulation donnees = LecteurDonnees.creeDonnees(args[0]);
+            
+            // Affichage des données
+            System.out.println("\n== Affichage des données instanciées ==");
+            System.out.println(donnees.toString());
+            
+        } catch (FileNotFoundException e) {
+            System.out.println("fichier " + args[0] + " inconnu ou illisible");
+        } catch (DataFormatException e) {
+            System.out.println("\n\t**format du fichier " + args[0] + " invalide: " + e.getMessage());
+        }
+    }
+}===== ./tests/TestInvader.java =====
+package tests;
+
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+import gui.GUISimulator;
+import gui.Rectangle;
+import gui.Simulable;
+import gui.Text;
+
+
+public class TestInvader {
+    public static void main(String[] args) {
+        // crée la fenêtre graphique dans laquelle dessiner
+        GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+        // crée l'invader, en l'associant à la fenêtre graphique précédente
+        Invader invader = new Invader(gui, Color.decode("#f2ff28"));
+    }
+}
+
+
+/**
+ * Un mini-invader...
+ * cet objet est associé à une fenêtre graphique GUISimulator, dans laquelle
+ * il peut se dessiner.
+ * De plus il hérite de Simulable, donc il définit deux méthodes next() et 
+ * restart() invoquées par la fenêtre graphique de simulation selon les
+ * commandes entrées par l'utilisateur.
+ */
+class Invader implements Simulable {
+    /** L'interface graphique associée */
+    private GUISimulator gui;	
+
+    /** La couleur de dessin de l'invader */
+    private Color invaderColor;	
+
+    /** Abcisse courante de l'invader (bord gauche) */
+    private int x;
+
+    /** Ordonnée courante de l'invader (bord supérieur) */
+    private int y;
+
+    /** Itérateur sur les abcisses de l'invader au cours du temps */
+    private Iterator<Integer> xIterator;
+
+    /** Itérateur sur les ordonnées de l'invader au cours du temps */
+    private Iterator<Integer> yIterator;
+
+    /**
+     * Crée un Invader et le dessine.
+     * @param gui l'interface graphique associée, dans laquelle se fera le
+     * dessin et qui enverra les messages via les méthodes héritées de
+     * Simulable.
+     * @param color la couleur de l'invader
+     */
+    public Invader(GUISimulator gui, Color invaderColor) {
+        this.gui = gui;
+        gui.setSimulable(this);				// association a la gui!
+        this.invaderColor = invaderColor;
+
+        planCoordinates();
+        draw();
+    }
+
+    /**
+     * Programme les déplacements de l'invader. 
+     */
+    private void planCoordinates() {
+        // panel must be large enough... unchecked here!
+        // total invader size: height == 120, width == 80
+        int xMin = 60;
+        int yMin = 40;
+        int xMax = gui.getWidth() - xMin - 80;
+        xMax -= xMax % 10;
+        int yMax = gui.getHeight() - yMin - 120;
+        yMax -= yMax % 10;
+
+        // let's plan the invader displacement!
+        List<Integer> xCoords = new ArrayList<Integer>();
+        List<Integer> yCoords = new ArrayList<Integer>();
+        // going right
+        for (int x = xMin + 10; x <= xMax; x += 10) {
+            xCoords.add(x);
+            yCoords.add(yMin);
+        }
+        // going down
+        for (int y = yMin + 10; y <= xMin + 150; y += 10) {
+            xCoords.add(xMax);
+            yCoords.add(y);
+        }
+        // going left
+        for (int x = xMax - 10; x >= xMin; x -= 10) {
+            xCoords.add(x);
+            yCoords.add(yMin + 170);
+        }
+
+        this.xIterator = xCoords.iterator();
+        this.yIterator = yCoords.iterator();
+        // current position
+        this.x = xMin;
+        this.y = yMin;		
+    }
+
+    @Override
+    public void next() {
+        if (this.xIterator.hasNext())
+            this.x = this.xIterator.next();		
+        if (this.yIterator.hasNext())
+            this.y = this.yIterator.next();		
+        draw();
+    }
+
+    @Override
+    public void restart() {
+        planCoordinates();
+        draw();
+    }
+
+
+    /**
+     * Dessine l'invader.
+     */
+    private void draw() {
+        gui.reset();	// clear the window
+
+        gui.addGraphicalElement(new Rectangle(x + 30, y     , invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y     , invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y     , invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 10, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 10, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 10, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 10, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 10, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 20, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 20, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x     , y + 30, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 30, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 30, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 30, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 80, y + 30, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x     , y + 40, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 40, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 40, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 40, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 80, y + 40, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x     , y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 50, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 80, y + 50, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 60, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 60, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 60, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 60, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 60, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 70, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 70, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x + 10, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 30, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 40, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 50, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 80, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 70, y + 80, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Rectangle(x     , y + 90, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 20, y + 90, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 60, y + 90, invaderColor, invaderColor, 10));
+        gui.addGraphicalElement(new Rectangle(x + 80, y + 90, invaderColor, invaderColor, 10));
+
+        gui.addGraphicalElement(new Text(x + 40, y + 120, invaderColor, "INVADER"));
+    }
+}
+===== ./tests/TestCase.java =====
+package tests;
+
+import donnees.carte.Case;
+import donnees.carte.NatureTerrain;
+
+public class TestCase {
+
+    public static void main(String[] args) {
+        // Test 1: Créer une Case avec des valeurs valides
+        testCaseCreationValide();
+
+        // Test 2: Créer une Case avec des coordonnées négatives
+        testCaseCreationCoordonneesNegatives();
+
+        // Test 3: Créer une Case avec une nature nulle
+        testCaseCreationNatureNulle();
+
+        // Test 4: Tester la méthode toString()
+        testToString();
+
+        // Test 5: Tester la méthode equals() avec deux objets égaux
+        testEqualsAvecObjetsEgaux();
+
+        // Test 6: Tester la méthode equals() avec des objets différents
+        testEqualsAvecObjetsDifferents();
+
+        // Test 7: Tester la méthode equals() avec un objet de type différent
+        testEqualsAvecObjetTypeDifferent();
+
+        // Test 8: Tester la méthode equals() avec la même instance
+        testEqualsAvecMemeInstance();
+    }
+
+    // Test 1: Créer une Case avec des valeurs valides
+    public static void testCaseCreationValide() {
+        System.out.println("Test 1: Test de création d'une Case valide");
+        Case case1 = new Case(3, 5, NatureTerrain.TERRAIN_LIBRE);
+        assert case1.getLigne() == 3 : "Erreur: La ligne devrait être 3.";
+        assert case1.getColonne() == 5 : "Erreur: La colonne devrait être 5.";
+        assert case1.getNature() == NatureTerrain.TERRAIN_LIBRE : "Erreur: La nature devrait être TERRAIN_LIBRE.";
+        System.out.println("Test passé");
+    }
+
+    // Test 2: Créer une Case avec des coordonnées négatives
+    public static void testCaseCreationCoordonneesNegatives() {
+        System.out.println("Test 2: Test de création d'une Case avec coordonnées négatives");
+        try {
+            new Case(-1, 4, NatureTerrain.EAU);
+            assert false : "Erreur: Une exception IllegalArgumentException devrait être lancée.";
+        } catch (IllegalArgumentException e) {
+            assert e.getMessage().equals("Les coordonées d'une case dovent être positives.") : "Erreur: Message d'exception incorrect.";
+            System.out.println("Test passé");
+        }
+    }
+
+    // Test 3: Créer une Case avec une nature nulle
+    public static void testCaseCreationNatureNulle() {
+        System.out.println("Test 3: Test de création d'une Case avec nature nulle");
+        try {
+            new Case(3, 5, null);
+            assert false : "Erreur: Une exception NullPointerException devrait être lancée.";
+        } catch (NullPointerException e) {
+            assert e.getMessage().equals("La nature de la case ne peut pas être nulle.") : "Erreur: Message d'exception incorrect.";
+            System.out.println("Test passé");
+        }
+    }
+
+    // Test 4: Tester la méthode toString()
+    public static void testToString() {
+        System.out.println("Test 4: Test de la méthode toString()");
+        Case case2 = new Case(2, 4, NatureTerrain.EAU);
+        String expectedToString = "Case[ligne=[2], colonne=4, nature=EAU]";
+        assert case2.toString().equals(expectedToString) : "Erreur: La méthode toString() retourne une valeur incorrecte.";
+        System.out.println("Test passé");
+    }
+
+    // Test 5: Tester la méthode equals() avec deux objets égaux
+    public static void testEqualsAvecObjetsEgaux() {
+        System.out.println("Test 5: Test de la méthode equals() avec deux objets égaux");
+        Case case3a = new Case(1, 2, NatureTerrain.EAU);
+        Case case3b = new Case(1, 2, NatureTerrain.EAU);
+        assert case3a.equals(case3b) : "Erreur: Les objets doivent être égaux.";
+        System.out.println("Test passé");
+    }
+
+    // Test 6: Tester la méthode equals() avec des objets différents
+    public static void testEqualsAvecObjetsDifferents() {
+        System.out.println("Test 6: Test de la méthode equals() avec des objets différents");
+        Case case4a = new Case(1, 2, NatureTerrain.EAU);
+        Case case4b = new Case(2, 3, NatureTerrain.FORET);
+        assert !case4a.equals(case4b) : "Erreur: Les objets ne doivent pas être égaux.";
+        System.out.println("Test passé");
+    }
+
+    // Test 7: Tester la méthode equals() avec un objet de type différent
+    public static void testEqualsAvecObjetTypeDifferent() {
+        System.out.println("Test 7: Test de la méthode equals() avec un objet de type différent");
+        Case case5 = new Case(1, 1, NatureTerrain.EAU);
+        String notACase = "Test";
+        assert !case5.equals(notACase) : "Erreur: La comparaison avec un String doit retourner false.";
+        System.out.println("Test passé");
+    }
+
+    // Test 8: Tester la méthode equals() avec la même instance
+    public static void testEqualsAvecMemeInstance() {
+        System.out.println("Test 8: Test de la méthode equals() avec la même instance");
+        Case case6 = new Case(3, 3, NatureTerrain.EAU);
+        assert case6.equals(case6) : "Erreur: L'objet doit être égal à lui-même.";
+        System.out.println("Test passé");
+    }
+}
+===== ./tests/Main.java =====
+package tests;
+
+import java.awt.Color;
+
+import simulation.*;
+import gui.*;
+
+public class Main {
+
+    public static void main(String[] args) {
+
+        String fichierCarte = args.length > 0 ? "cartes/" + args[0] : "cartes/carteSujet.map";
+
+            GUISimulator gui = new GUISimulator(800, 600, Color.BLACK);
+            new Simulateur(gui, fichierCarte);
+    }
+}===== ./evenements/DeplacementRobotCase.java =====
+package evenements;
+
+import donnees.carte.*;
+import donnees.robots.*;
+
+/**
+ * Permet de déplacer un robot sur la carte en connaissant directement la case
+ * destination.
+ */
+public class DeplacementRobotCase extends Evenement {
+    private Robot robot;
+    private Case destination;
+
+    public DeplacementRobotCase(Robot robot, long date, Case destination) {
+        super(date);
+        this.robot = robot;
+        this.destination = destination;
+
+        robot.setDerniereDate(date);
+    }
+
+    @Override
+    public void execute() {
+        Case positionActuelle = robot.getPosition();
+
+        int distLigne = Math.abs(positionActuelle.getLigne() - destination.getLigne());
+        int distColonne = Math.abs(positionActuelle.getColonne() - destination.getColonne());
+        boolean estAdjacent = (distLigne + distColonne == 1);
+
+        if (!estAdjacent) {
+            System.err.println("Avertissement [DeplacementRobotCase] : tentative de déplacement "
+                    + "non-adjacent ignorée. Robot en " + positionActuelle
+                    + " → destination " + destination);
+            return;
+        }
+
+        if (robot.peutAller(destination)) {
+            robot.setPosition(destination);
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        DeplacementRobotCase other = (DeplacementRobotCase) obj;
+        return robot.equals(other.robot) && destination.equals(other.destination);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode() + destination.hashCode();
+    }
+}
+===== ./evenements/Remplissage.java =====
+package evenements;
+
+import donnees.robots.*;
+
+public class Remplissage extends Evenement {
+    private Robot robot;
+
+    public Remplissage(long date, Robot robot) {
+        super(date);
+        this.robot = robot;
+        robot.setDerniereDate(date);
+    }
+
+    @Override
+    public void execute() {
+        if(robot.peutRemplir(this.robot.getPosition())) {
+            robot.remplirReservoir();
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        Remplissage other = (Remplissage) obj;
+        return robot.equals(other.robot);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode();
+    }
+}===== ./evenements/Evenement.java =====
+package evenements;
+
+import java.util.Objects;
+
+
+public abstract class Evenement implements Comparable<Evenement> {
+    private long date;
+
+    public Evenement(long date) {
+        this.date = date;
+    }
+
+    public long getDate() {
+        return date;
+    }
+
+    public abstract void execute();
+
+    @Override
+    public int compareTo(Evenement other) {
+        return Long.compare(this.date, other.date);
+    }
+
+    @Override
+    public boolean equals(Object other){
+        // Si les identique en mémoire on n'a pas besoin de s'embêter à verifier (+ efficace) ...
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof Evenement)) {
+            return false;
+        }
+        Evenement e = (Evenement) other;
+        return this.date == e.date;
+    }
+    @Override
+    public int hashCode(){
+        return Objects.hash(date);
+    }
+}===== ./evenements/EstNonActif.java =====
+package evenements;
+
+
+import donnees.robots.Robot;
+
+public class EstNonActif extends Evenement{
+    private Robot robot;
+
+    public EstNonActif(long date, Robot robot) {
+        super(date);
+        this.robot = robot;
+    }
+
+
+    @Override
+    public void execute() {
+        robot.setEstActif(false);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        EstNonActif other = (EstNonActif) obj;
+        return robot.equals(other.robot);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode();
+    }
+}
+===== ./evenements/DeplacementRobot.java =====
+package evenements;
+
+import donnees.carte.*;
+import donnees.robots.*;
+
+/**
+ * Permet de déplacer un robot sur la carte connaissnt la direction dans laquelle le robot part.
+ */
+public class DeplacementRobot extends Evenement {
+
+    private Robot robot;
+    private Direction direction;
+
+    public DeplacementRobot(Robot robot, long date, Direction direction) {
+        super(date);
+        this.robot = robot;
+        this.direction = direction;
+        robot.setDerniereDate(date); 
+    }
+
+    @Override
+    public void execute() {
+        Case destination = robot.getCarte().getVoisin(robot.getPosition(), direction);
+        if (robot.peutAller(destination)) {
+            robot.setPosition(destination);
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        DeplacementRobot other = (DeplacementRobot) obj;
+        return robot.equals(other.robot) && direction.equals(other.direction);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode() + direction.hashCode();
+    }
+
+}===== ./evenements/Extinction.java =====
+package evenements;
+
+import donnees.incendie.*;
+import donnees.robots.*;
+import simulation.*;
+
+public class Extinction extends Evenement {
+    
+    private Robot robot;
+    private Incendie incendie;
+    private DonneesSimulation donneesSimulation;
+
+    public Extinction(long date, Robot robot, Incendie incendie, DonneesSimulation donneesSimulation) {
+        super(date);
+        this.robot = robot;
+        this.incendie = incendie;
+        this.donneesSimulation = donneesSimulation;
+        robot.setDerniereDate(date);
+    }
+
+    @Override
+    public void execute() {
+        if (robot.getPosition().equals(incendie.getPosition())) {
+            int eauNecessaire = incendie.getEauNecessaire();
+            int eauVerse = Math.min(robot.getQuantiteEau(), eauNecessaire);
+            incendie.versementEau(eauVerse);
+            robot.deverserEau(eauVerse);
+            if (incendie.getEauNecessaire() == 0) {
+                donneesSimulation.retirerIncendie(incendie);
+            }
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        Extinction other = (Extinction) obj;
+        return robot.equals(other.robot) && incendie.equals(other.incendie);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode() + incendie.hashCode();
+    }
+}===== ./evenements/EstActif.java =====
+package evenements;
+
+
+import donnees.robots.Robot;
+
+public class EstActif extends Evenement{
+    private Robot robot;
+
+    public EstActif(long date, Robot robot) {
+        super(date);
+        this.robot = robot;
+    }
+
+
+    @Override
+    public void execute() {
+        robot.setEstActif(true);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        EstActif other = (EstActif) obj;
+        return robot.equals(other.robot);
+    }
+
+    @Override
+    public int hashCode() {
+        return robot.hashCode();
+    }
+}
